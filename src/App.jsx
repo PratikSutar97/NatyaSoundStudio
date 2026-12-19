@@ -22,16 +22,53 @@ import { parseScriptPdf, parseRawScriptText } from './utils/pdfParser';
 import {
   saveProjectToLocalStorage,
   loadProjectFromLocalStorage,
-  clearProjectLocalStorage,
   saveAudioFileForCue,
   getAudioBufferForCue,
   deleteAudioFileForCue,
-  clearAllAudioFiles,
+  makeProjectId,
+  listSavedProjects,
+  getActiveProjectId,
+  saveProjectToLibrary,
+  loadProjectFromLibrary,
+  deleteProjectFromLibrary,
 } from './utils/storage';
 
+function getInitialWorkspace() {
+  const index = listSavedProjects();
+  const activeId = getActiveProjectId();
+
+  if (activeId) {
+    const loaded = loadProjectFromLibrary(activeId);
+    if (loaded) return { id: activeId, data: loaded, index };
+  }
+
+  if (index.length > 0) {
+    const newest = loadProjectFromLibrary(index[0].id);
+    if (newest) return { id: index[0].id, data: newest, index };
+  }
+
+  // One-time migration from legacy single-project storage
+  const legacy = loadProjectFromLocalStorage();
+  if (
+    legacy &&
+    ((Array.isArray(legacy.scriptLines) && legacy.scriptLines.length > 0) ||
+      (Array.isArray(legacy.cues) && legacy.cues.length > 0))
+  ) {
+    const migratedId = makeProjectId();
+    const record = saveProjectToLibrary(migratedId, legacy);
+    return { id: migratedId, data: record, index: listSavedProjects() };
+  }
+
+  return { id: '', data: null, index };
+}
+
 export default function App() {
-  const savedProject = loadProjectFromLocalStorage();
+  const initial = useMemo(() => getInitialWorkspace(), []);
+  const savedProject = initial.data;
   const emptyPdfInputRef = useRef(null);
+
+  const [activeProjectId, setActiveProjectId] = useState(initial.id);
+  const [savedProjects, setSavedProjects] = useState(initial.index);
 
   const [projectTitle, setProjectTitle] = useState(
     savedProject?.projectTitle || 'Untitled Drama Script'
@@ -43,20 +80,26 @@ export default function App() {
     Array.isArray(savedProject?.cues) ? savedProject.cues : []
   );
   const [showHeader, setShowHeader] = useState(
-  savedProject?.showHeader || {
-    production: savedProject?.projectTitle || '',
-    scriptVersion: '',
-    director: '',
-    operator: '',
-    playbackSource: '',
-  }
-);
-const [masterCues, setMasterCues] = useState(
-  Array.isArray(savedProject?.masterCues) ? savedProject.masterCues : []
-);
+    savedProject?.showHeader || {
+      production: savedProject?.projectTitle || '',
+      scriptVersion: '',
+      director: '',
+      operator: '',
+      playbackSource: '',
+    }
+  );
+  const [masterCues, setMasterCues] = useState(
+    Array.isArray(savedProject?.masterCues) ? savedProject.masterCues : []
+  );
   const [masterVolume, setMasterVolume] = useState(
     typeof savedProject?.masterVolume === 'number' ? savedProject.masterVolume : 0.85
   );
+
+  // Dual-output audio routing state (Main PA + Headphones / PFL)
+  const [outputDevices, setOutputDevices] = useState([]);
+  const [mainDeviceId, setMainDeviceId] = useState('default');
+  const [pflDeviceId, setPflDeviceId] = useState('');
+  const [pflCueId, setPflCueId] = useState(null);
 
   const [activeView, setActiveView] = useState('script');
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -92,11 +135,22 @@ const [masterCues, setMasterCues] = useState(
     orderedCues.length > 0 ? nextCueIndex % orderedCues.length : 0;
   const nextCue = orderedCues[safeNextCueIndex] || null;
 
+  const refreshOutputDevices = useCallback(async () => {
+    const devs = await audioEngine.getOutputDevices();
+    setOutputDevices(devs);
+  }, []);
+
   useEffect(() => {
     const unsubscribe = audioEngine.subscribe((playingIds) => {
       setActivePlayingIds(playingIds);
     });
+    const unsubscribePfl = audioEngine.subscribePfl((activePflId) => {
+      setPflCueId(activePflId);
+    });
     audioEngine.setMasterVolume(masterVolume);
+    refreshOutputDevices();
+
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshOutputDevices);
 
     let rafId = 0;
     const tickMeter = () => {
@@ -108,26 +162,46 @@ const [masterCues, setMasterCues] = useState(
     return () => {
       cancelAnimationFrame(rafId);
       unsubscribe();
+      unsubscribePfl();
+      navigator.mediaDevices?.removeEventListener?.('devicechange', refreshOutputDevices);
       audioEngine.stopAll();
     };
-  }, []);
+  }, [refreshOutputDevices]);
 
+  // Auto-save active project to both legacy key and multi-script library
   useEffect(() => {
-  saveProjectToLocalStorage({
-    projectTitle,
-    scriptLines,
-    cues,
-    masterVolume,
-    showHeader,
-    masterCues,
-  });
-}, [projectTitle, scriptLines, cues, masterVolume, showHeader, masterCues]);
+    const payload = {
+      projectTitle,
+      scriptLines,
+      cues,
+      masterVolume,
+      showHeader,
+      masterCues,
+    };
+    saveProjectToLocalStorage(payload);
 
-const handleAddMasterCue = (row) => setMasterCues((prev) => [...prev, row]);
-const handleUpdateMasterCue = (id, updated) =>
-  setMasterCues((prev) => prev.map((r) => (r.id === id ? { ...r, ...updated } : r)));
-const handleDeleteMasterCue = (id) =>
-  setMasterCues((prev) => prev.filter((r) => r.id !== id));
+    if (scriptLines.length === 0 && cues.length === 0 && masterCues.length === 0) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const idToSave = activeProjectId || makeProjectId();
+      saveProjectToLibrary(idToSave, payload);
+      if (idToSave !== activeProjectId) {
+        setActiveProjectId(idToSave);
+      }
+      setSavedProjects(listSavedProjects());
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [activeProjectId, projectTitle, scriptLines, cues, masterVolume, showHeader, masterCues]);
+
+  const handleAddMasterCue = (row) => setMasterCues((prev) => [...prev, row]);
+  const handleUpdateMasterCue = (id, updated) =>
+    setMasterCues((prev) => prev.map((r) => (r.id === id ? { ...r, ...updated } : r)));
+  const handleDeleteMasterCue = (id) =>
+    setMasterCues((prev) => prev.filter((r) => r.id !== id));
+
   const showBanner = (msg, isError = false) => {
     if (isError) {
       setErrorMessage(msg);
@@ -142,10 +216,103 @@ const handleDeleteMasterCue = (id) =>
     }, 4500);
   };
 
+  const applyProjectData = (id, data) => {
+    audioEngine.stopAll();
+    setActiveProjectId(id);
+    setProjectTitle(data?.projectTitle || 'Untitled Drama Script');
+    setScriptLines(Array.isArray(data?.scriptLines) ? data.scriptLines : []);
+    setCues(Array.isArray(data?.cues) ? data.cues : []);
+    setShowHeader(
+      data?.showHeader || {
+        production: data?.projectTitle || '',
+        scriptVersion: '',
+        director: '',
+        operator: '',
+        playbackSource: '',
+      }
+    );
+    setMasterCues(Array.isArray(data?.masterCues) ? data.masterCues : []);
+    const vol = typeof data?.masterVolume === 'number' ? data.masterVolume : 0.85;
+    setMasterVolume(vol);
+    audioEngine.setMasterVolume(vol);
+    setNextCueIndex(0);
+    setSearchQuery('');
+    setSelectedCharacter('');
+  };
+
+  const handleSelectProject = (projectId) => {
+    if (!projectId || projectId === activeProjectId) return;
+    const loaded = loadProjectFromLibrary(projectId);
+    if (!loaded) {
+      showBanner('Could not load the selected saved script.', true);
+      return;
+    }
+    applyProjectData(projectId, loaded);
+    showBanner(`Loaded "${loaded.projectTitle}" (${loaded.cues?.length || 0} cues).`);
+  };
+
+  const handleDeleteProject = (projectId) => {
+    deleteProjectFromLibrary(projectId);
+    const remaining = listSavedProjects();
+    setSavedProjects(remaining);
+
+    if (projectId === activeProjectId) {
+      if (remaining.length > 0) {
+        const nextProj = loadProjectFromLibrary(remaining[0].id);
+        applyProjectData(remaining[0].id, nextProj);
+        showBanner(`Deleted script. Switched to "${nextProj?.projectTitle || 'next script'}".`);
+      } else {
+        applyProjectData('', null);
+        showBanner('Deleted script from library.');
+      }
+    }
+  };
+
   const handleMasterVolumeChange = (val) => {
     setMasterVolume(val);
     audioEngine.setMasterVolume(val);
   };
+
+  const handleMainDeviceChange = async (deviceId) => {
+    setMainDeviceId(deviceId);
+    const res = await audioEngine.setMainDevice(deviceId);
+    if (!res.ok) {
+      showBanner(`Could not switch Main PA output: ${res.reason}`, true);
+    }
+  };
+
+  const handlePflDeviceChange = async (deviceId) => {
+    setPflDeviceId(deviceId);
+    const res = await audioEngine.setPflDevice(deviceId);
+    if (!res.ok) {
+      showBanner(`Headphone PFL routing failed: ${res.reason}`, true);
+    } else if (deviceId) {
+      showBanner('Headphone PFL output ready.');
+    }
+  };
+
+  const handleTogglePfl = useCallback(
+    async (cue) => {
+      if (!pflDeviceId) {
+        showBanner('Select a Headphones (PFL) output in the top bar first.', true);
+        return;
+      }
+      try {
+        let audioData = null;
+        if (cue.sound?.hasUploadedAudio) {
+          audioData = await getAudioBufferForCue(cue.id);
+        }
+        const res = await audioEngine.togglePflCue(cue, audioData);
+        if (!res.ok) {
+          showBanner(`PFL blocked for safety: ${res.error}`, true);
+        }
+      } catch (err) {
+        console.error('PFL error:', err);
+        showBanner(`Unable to preview "${cue.title}" in headphones.`, true);
+      }
+    },
+    [pflDeviceId]
+  );
 
   const handleUploadPdf = async (file) => {
     setIsParsingPdf(true);
@@ -159,12 +326,19 @@ const handleDeleteMasterCue = (id) =>
         );
         return;
       }
-      audioEngine.stopAll();
-      setScriptLines(parsed);
-      setCues([]);
-      setNextCueIndex(0);
-      setProjectTitle(file.name.replace(/\.pdf$/i, ''));
-      showBanner(`Loaded ${parsed.length} script lines from "${file.name}".`);
+      const newId = makeProjectId();
+      const title = file.name.replace(/\.pdf$/i, '');
+      const record = saveProjectToLibrary(newId, {
+        projectTitle: title,
+        scriptLines: parsed,
+        cues: [],
+        masterVolume,
+        showHeader: { ...showHeader, production: title },
+        masterCues: [],
+      });
+      setSavedProjects(listSavedProjects());
+      applyProjectData(newId, record);
+      showBanner(`Saved & loaded ${parsed.length} lines from "${title}".`);
     } catch (err) {
       console.error(err);
       showBanner('Could not parse PDF file. Ensure it is a valid text-based PDF.', true);
@@ -180,13 +354,23 @@ const handleDeleteMasterCue = (id) =>
       showBanner('Please paste at least one line of script text.', true);
       return;
     }
-    audioEngine.stopAll();
-    setScriptLines(parsed);
-    setCues([]);
-    setNextCueIndex(0);
+    const newId = makeProjectId();
+    const title = projectTitle && projectTitle !== 'Untitled Drama Script'
+      ? projectTitle
+      : `Pasted Script ${new Date().toLocaleDateString()}`;
+    const record = saveProjectToLibrary(newId, {
+      projectTitle: title,
+      scriptLines: parsed,
+      cues: [],
+      masterVolume,
+      showHeader: { ...showHeader, production: title },
+      masterCues: [],
+    });
+    setSavedProjects(listSavedProjects());
+    applyProjectData(newId, record);
     setRawScriptInput('');
     setPasteModalOpen(false);
-    showBanner(`Imported ${parsed.length} lines into the script editor.`);
+    showBanner(`Saved & imported ${parsed.length} lines into the script library.`);
   };
 
   const handleUpdateLine = (lineId, updatedFields) => {
@@ -295,6 +479,9 @@ const handleDeleteMasterCue = (id) =>
 
   const handleDeleteCue = async (cueId) => {
     audioEngine.stopCue(cueId, 0.05);
+    if (audioEngine.isPflPlaying(cueId)) {
+      audioEngine.stopPflCue(0.05);
+    }
     await deleteAudioFileForCue(cueId);
     setCues((prev) => prev.filter((c) => c.id !== cueId));
   };
@@ -353,6 +540,19 @@ const handleDeleteMasterCue = (id) =>
 
   const handleToggleDuck = useCallback((cueId, ducked) => {
     audioEngine.setDuck(cueId, ducked);
+  }, []);
+
+  const handleUpdateCueSound = useCallback((cueId, patch) => {
+    setCues((prev) =>
+      prev.map((cue) => {
+        if (cue.id !== cueId) return cue;
+        const nextSound = { ...(cue.sound || {}), ...patch };
+        if (audioEngine.isPlaying(cueId)) {
+          audioEngine.updateLiveParams(cueId, nextSound);
+        }
+        return { ...cue, sound: nextSound, updatedAt: Date.now() };
+      })
+    );
   }, []);
 
   const handleAuditionInModal = async (draftCue, pendingAudioFile) => {
@@ -419,6 +619,8 @@ const handleDeleteMasterCue = (id) =>
       exportedAt: new Date().toISOString(),
       scriptLines,
       cues,
+      showHeader,
+      masterCues,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -438,29 +640,28 @@ const handleDeleteMasterCue = (id) =>
         showBanner('Invalid project JSON format.', true);
         return;
       }
-      audioEngine.stopAll();
-      setProjectTitle(parsed.projectTitle || 'Untitled Drama Script');
-      setScriptLines(parsed.scriptLines);
-      setCues(Array.isArray(parsed.cues) ? parsed.cues : []);
-      setNextCueIndex(0);
-      showBanner(`Imported "${parsed.projectTitle || file.name}".`);
+      const newId = makeProjectId();
+      const record = saveProjectToLibrary(newId, {
+        projectTitle: parsed.projectTitle || 'Untitled Drama Script',
+        scriptLines: parsed.scriptLines,
+        cues: Array.isArray(parsed.cues) ? parsed.cues : [],
+        masterVolume,
+        showHeader: parsed.showHeader || {},
+        masterCues: Array.isArray(parsed.masterCues) ? parsed.masterCues : [],
+      });
+      setSavedProjects(listSavedProjects());
+      applyProjectData(newId, record);
+      showBanner(`Imported & saved "${parsed.projectTitle || file.name}".`);
     } catch (err) {
       console.error(err);
       showBanner('Failed to read JSON project file.', true);
     }
   };
 
-  const handleClearProject = async () => {
-    audioEngine.stopAll();
-    clearProjectLocalStorage();
-    await clearAllAudioFiles();
-    setProjectTitle('Untitled Drama Script');
-    setScriptLines([]);
-    setCues([]);
-    setNextCueIndex(0);
-    setSearchQuery('');
-    setSelectedCharacter('');
-    showBanner('Cleared project. Ready for a fresh script.');
+  // Opens a blank workspace without deleting previously saved scripts
+  const handleClearProject = () => {
+    applyProjectData('', null);
+    showBanner('Started a fresh script. Previous scripts are still saved in the dropdown.');
   };
 
   const cuesByLineIndex = useMemo(() => {
@@ -517,6 +718,16 @@ const handleDeleteMasterCue = (id) =>
         isSidebarOpen={isSidebarOpen}
         activePlayingCount={activePlayingIds.length}
         cueCount={cues.length}
+        outputDevices={outputDevices}
+        mainDeviceId={mainDeviceId}
+        pflDeviceId={pflDeviceId}
+        onMainDeviceChange={handleMainDeviceChange}
+        onPflDeviceChange={handlePflDeviceChange}
+        onRefreshDevices={refreshOutputDevices}
+        savedProjects={savedProjects}
+        activeProjectId={activeProjectId}
+        onSelectProject={handleSelectProject}
+        onDeleteProject={handleDeleteProject}
       />
 
       {(statusMessage || errorMessage) && (
@@ -534,17 +745,17 @@ const handleDeleteMasterCue = (id) =>
           )}
         </div>
       )}
-      
+
       {activeView === 'master' ? (
-  <MasterCueSheetView
-    showHeader={showHeader}
-    onUpdateShowHeader={setShowHeader}
-    masterCues={masterCues}
-    onAddMasterCue={handleAddMasterCue}
-    onUpdateMasterCue={handleUpdateMasterCue}
-    onDeleteMasterCue={handleDeleteMasterCue}
-  />
-) : activeView === 'booth' ? (
+        <MasterCueSheetView
+          showHeader={showHeader}
+          onUpdateShowHeader={setShowHeader}
+          masterCues={masterCues}
+          onAddMasterCue={handleAddMasterCue}
+          onUpdateMasterCue={handleUpdateMasterCue}
+          onDeleteMasterCue={handleDeleteMasterCue}
+        />
+      ) : activeView === 'booth' ? (
         <SoundBoothView
           projectTitle={projectTitle}
           scriptLines={scriptLines}
@@ -590,8 +801,8 @@ const handleDeleteMasterCue = (id) =>
                     Start a Fresh Drama Script
                   </h2>
                   <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    Upload a PDF script (Marathi / Devanagari or English), paste raw text, or add
-                    your first line below to begin placing music and ambience cues.
+                    Upload a PDF script (Marathi / Devanagari or English), paste raw text, or pick
+                    a saved script from the dropdown in the top bar.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -659,6 +870,8 @@ const handleDeleteMasterCue = (id) =>
                             <CueCard
                               cue={cue}
                               isPlaying={activePlayingIds.includes(cue.id)}
+                              isPflPlaying={pflCueId === cue.id}
+                              hasPflDevice={Boolean(pflDeviceId)}
                               isNextCue={cue.id === nextCue?.id}
                               hasOtherPlaying={activePlayingIds.length > 0}
                               onPlayCue={handlePlayCue}
@@ -666,6 +879,8 @@ const handleDeleteMasterCue = (id) =>
                               onStopCue={handleStopCue}
                               onFadeOutCue={handleFadeOutCue}
                               onToggleDuck={handleToggleDuck}
+                              onTogglePfl={handleTogglePfl}
+                              onUpdateCueSound={handleUpdateCueSound}
                               onDuplicateCue={handleDuplicateCue}
                               onEditCue={openEditCueModal}
                               onDeleteCue={handleDeleteCue}

@@ -11,6 +11,11 @@ import {
   FileText,
   PanelLeft,
   ClipboardList,
+  Headphones,
+  Speaker,
+  RefreshCw,
+  FolderOpen,
+  Trash2,
 } from 'lucide-react';
 
 export default function HeaderBar({
@@ -31,6 +36,16 @@ export default function HeaderBar({
   isSidebarOpen,
   activePlayingCount,
   cueCount,
+  outputDevices = [],
+  mainDeviceId = 'default',
+  pflDeviceId = '',
+  onMainDeviceChange,
+  onPflDeviceChange,
+  onRefreshDevices,
+  savedProjects = [],
+  activeProjectId = '',
+  onSelectProject,
+  onDeleteProject,
 }) {
   const pdfInputRef = useRef(null);
   const jsonInputRef = useRef(null);
@@ -93,6 +108,42 @@ export default function HeaderBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300">
+              <FolderOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <select
+                value={activeProjectId}
+                onChange={(e) => onSelectProject?.(e.target.value)}
+                aria-label="Saved scripts library"
+                className="bg-transparent text-slate-100 focus:outline-none max-w-[190px] truncate cursor-pointer"
+                title="Switch between saved scripts & cues"
+              >
+                {savedProjects.length === 0 ? (
+                  <option value="" className="bg-slate-900">
+                    No saved scripts yet
+                  </option>
+                ) : (
+                  savedProjects.map((proj) => (
+                    <option key={proj.id} value={proj.id} className="bg-slate-900">
+                      {proj.title} ({proj.cueCount} cues)
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+
+            {activeProjectId && savedProjects.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onDeleteProject?.(activeProjectId)}
+                className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-rose-500/40 hover:text-rose-300 transition cursor-pointer"
+                title="Delete selected saved script"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
           <input
             ref={pdfInputRef}
             type="file"
@@ -120,43 +171,43 @@ export default function HeaderBar({
           </button>
 
           <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
-  <button
-    type="button"
-    onClick={() => onChangeView('script')}
-    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-      activeView === 'script'
-        ? 'bg-slate-800 text-amber-400 shadow-sm'
-        : 'text-slate-400 hover:text-slate-200'
-    }`}
-  >
-    <BookOpen className="h-3.5 w-3.5" />
-    Script
-  </button>
-  <button
-    type="button"
-    onClick={() => onChangeView('booth')}
-    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-      activeView === 'booth'
-        ? 'bg-slate-800 text-amber-400 shadow-sm'
-        : 'text-slate-400 hover:text-slate-200'
-    }`}
-  >
-    <Sliders className="h-3.5 w-3.5" />
-    Sound Booth
-  </button>
-  <button
-    type="button"
-    onClick={() => onChangeView('master')}
-    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-      activeView === 'master'
-        ? 'bg-slate-800 text-amber-400 shadow-sm'
-        : 'text-slate-400 hover:text-slate-200'
-    }`}
-  >
-    <ClipboardList className="h-3.5 w-3.5" />
-    Master Cue Sheet
-  </button>
-</div>  
+            <button
+              type="button"
+              onClick={() => onChangeView('script')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                activeView === 'script'
+                  ? 'bg-slate-800 text-amber-400 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Script
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeView('booth')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                activeView === 'booth'
+                  ? 'bg-slate-800 text-amber-400 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              Sound Booth
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeView('master')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                activeView === 'master'
+                  ? 'bg-slate-800 text-amber-400 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              Master Cue Sheet
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -217,9 +268,65 @@ export default function HeaderBar({
             type="button"
             onClick={onResetSample}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-rose-500/40 hover:text-rose-300 transition cursor-pointer"
-            title="Reset to sample Marathi drama scene"
+            title="Start a blank script (keeps saved library)"
           >
             <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="flex w-full flex-wrap items-center gap-2 border-t border-slate-800/70 pt-2 text-[11px]">
+          <span className="text-slate-500 uppercase tracking-wider font-semibold mr-1">
+            Audio Routing:
+          </span>
+
+          <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-300">
+            <Speaker className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span className="text-slate-400">Main PA</span>
+            <select
+              value={mainDeviceId}
+              onChange={(e) => onMainDeviceChange?.(e.target.value)}
+              className="bg-transparent text-slate-200 focus:outline-none max-w-[180px] truncate cursor-pointer"
+              title="Theater Speakers / Mixer Output"
+            >
+              <option value="default" className="bg-slate-900">
+                System Default Speaker
+              </option>
+              {outputDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId} className="bg-slate-900">
+                  {d.label || `Speaker (${d.deviceId.slice(0, 6)})`}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-300">
+            <Headphones className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+            <span className="text-slate-400">Headphones (PFL)</span>
+            <select
+              value={pflDeviceId}
+              onChange={(e) => onPflDeviceChange?.(e.target.value)}
+              className="bg-transparent text-cyan-200 focus:outline-none max-w-[180px] truncate cursor-pointer"
+              title="Wired or Bluetooth Headphones for cue preview"
+            >
+              <option value="" className="bg-slate-900">
+                Select Headphones...
+              </option>
+              {outputDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId} className="bg-slate-900">
+                  {d.label || `Headphones (${d.deviceId.slice(0, 6)})`}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <button
+            type="button"
+            onClick={onRefreshDevices}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-400 hover:border-slate-600 hover:text-slate-200 transition cursor-pointer"
+            title="Refresh connected speakers & Bluetooth headphones"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Refresh
           </button>
         </div>
       </div>
